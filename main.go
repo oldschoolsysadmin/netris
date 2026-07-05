@@ -5,8 +5,10 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"runtime/debug"
@@ -446,13 +448,39 @@ func applyIncoming(eng *engine.GameEngine, remote *game.State, pkt *netplay.Pack
 }
 
 func main() {
-	oneP := flag.Bool("1p", false, "single player")
-	twoP := flag.Bool("2p", false, "two players sharing one terminal (WASD+E vs arrows+space)")
-	host := flag.Bool("host", false, "host a LAN match and wait for a joiner")
-	join := flag.String("join", "", "join a LAN match at host address, e.g. 192.168.1.5:4000")
-	port := flag.String("port", defaultPort, "UDP port to host on (with -host)")
-	spam := flag.Int("spam", 1, "send N redundant copies of each packet (raise on lossy links)")
-	flag.Parse()
+	// ContinueOnError lets us control exit codes: 0 for -h, 1 for bad flags.
+	// The default ExitOnError always exits 2, which conflates both cases.
+	fs := flag.NewFlagSet(os.Args[0], flag.ContinueOnError)
+	fs.SetOutput(io.Discard) // suppress auto output; we write everything ourselves
+
+	oneP := fs.Bool("1p", false, "single player (default when no flag is given)")
+	twoP := fs.Bool("2p", false, "two players sharing one terminal (WASD+E vs arrows+space)")
+	host := fs.Bool("host", false, "host a LAN match and wait for a joiner")
+	join := fs.String("join", "", "join a LAN match at host `address`, e.g. 192.168.1.5:4000")
+	port := fs.String("port", defaultPort, "UDP `port` to host on (with -host)")
+	spam := fs.Int("spam", 1, "send N redundant copies of each packet (raise on lossy links)")
+	help := fs.Bool("h", false, "show this help")
+
+	printUsage := func(w io.Writer) {
+		fmt.Fprintf(w, "usage: fightris [-1p | -2p | -host [-port N] | -join addr [-spam N]]\n\n")
+		fs.SetOutput(w)
+		fs.PrintDefaults()
+		fs.SetOutput(io.Discard)
+	}
+
+	if err := fs.Parse(os.Args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			printUsage(os.Stdout)
+			os.Exit(0)
+		}
+		fmt.Fprintf(os.Stderr, "fightris: %v\n", err)
+		printUsage(os.Stderr)
+		os.Exit(1)
+	}
+	if *help {
+		printUsage(os.Stdout)
+		os.Exit(0)
+	}
 
 	// tcell owns the terminal — we can't write to stderr while the TUI is active.
 	// Redirect log to a file before s.Init() so all log.Printf calls land there
@@ -503,9 +531,7 @@ func main() {
 	case *twoP:
 		run2P(s)
 	default:
-		s.Fini()
-		fmt.Fprintln(os.Stderr, "usage: fightris -1p | -2p | -host [-port N] | -join <addr> [-spam N]")
-		os.Exit(1)
+		run1P(s)
 	}
 
 	log.Printf("fightris exiting cleanly")
