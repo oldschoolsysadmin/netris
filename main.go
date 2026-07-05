@@ -13,6 +13,7 @@ import (
 	"os"
 	"runtime/debug"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/gdamore/tcell/v2"
@@ -90,6 +91,66 @@ func keyToPlayerAction(ev *tcell.EventKey) (int, game.Action) {
 		return 1, a
 	}
 	return 0, game.ActionNone
+}
+
+// countdownTick is posted to the tcell event queue by time.AfterFunc to advance
+// the countdown — same pattern as engine.GravityEvent and engine.LockEvent.
+type countdownTick struct{}
+
+// countdown renders "3 … 2 … 1 … FIGHT!" centered on the screen, blocking for
+// one second per step. Returns false if the user quits mid-countdown.
+func countdown(s tcell.Screen) bool {
+	steps := []struct {
+		label string
+		wait  time.Duration
+	}{
+		{"3", time.Second},
+		{"2", time.Second},
+		{"1", time.Second},
+		{"FIGHT!", 750 * time.Millisecond}, // shorter: it's a reaction cue, not a beat to sit on
+	}
+
+	draw := func(label string) {
+		s.Clear()
+		w, h := s.Size()
+		x := (w - len(label)) / 2
+		y := h / 2
+		style := tcell.StyleDefault.Bold(true)
+		for i, ch := range label {
+			s.SetContent(x+i, y, ch, nil, style)
+		}
+		s.Show()
+	}
+
+	for _, step := range steps {
+		draw(step.label)
+		time.AfterFunc(step.wait, func() {
+			s.PostEvent(tcell.NewEventInterrupt(countdownTick{}))
+		})
+
+		// Labeled loop so we can break out of the for from inside the switch.
+		// A plain `break` inside a switch only exits the switch, not the enclosing
+		// for — a common Go footgun. The label makes the target explicit.
+	advance:
+		for {
+			switch ev := s.PollEvent().(type) {
+			case *tcell.EventInterrupt:
+				// Only our own tick advances the countdown; other interrupt types
+				// (e.g. a late-queued GravityEvent from a previous game) fall through.
+				if _, ok := ev.Data().(countdownTick); ok {
+					break advance
+				}
+			case *tcell.EventKey:
+				if ev.Key() == tcell.KeyEscape || ev.Key() == tcell.KeyCtrlC {
+					return false
+				}
+			case *tcell.EventResize:
+				s.Sync()
+				draw(step.label)
+			}
+		}
+	}
+	return true
 }
 
 func showOverlay(s tcell.Screen, msg string) {
@@ -178,6 +239,43 @@ func run2P(s tcell.Screen) {
 	}
 	defer eng[0].Stop()
 	defer eng[1].Stop()
+
+	// Wait for a keypress before starting so both players can position their hands.
+	// Engines haven't started yet, so no gravity fires during this wait.
+	//
+	// The bare block scopes msg and drawReady so they don't leak into the rest of
+	// run2P — they're only needed here and would clutter the game-loop closure.
+	{
+		msg := " PRESS ANY KEY TO START "
+		drawReady := func() {
+			s.Clear()
+			w, h := s.Size()
+			x := (w - len(msg)) / 2
+			y := h / 2
+			for i, ch := range msg {
+				s.SetContent(x+i, y, ch, nil, tcell.StyleDefault.Reverse(true))
+			}
+			s.Show()
+		}
+		drawReady()
+	waitKey:
+		for {
+			switch ev := s.PollEvent().(type) {
+			case *tcell.EventKey:
+				if ev.Key() == tcell.KeyEscape || ev.Key() == tcell.KeyCtrlC {
+					return
+				}
+				break waitKey // labeled break: exits the for, not just the switch
+			case *tcell.EventResize:
+				s.Sync()
+				drawReady()
+			}
+		}
+	}
+
+	if !countdown(s) {
+		return
+	}
 
 	for p := range eng {
 		if !eng[p].Start() {
@@ -298,16 +396,23 @@ func runLAN(s tcell.Screen, conn *netplay.Conn) {
 	// the peer sends us. This is the ONLY State we simulate.
 	eng := engine.New(s, 0)
 	defer eng.Stop()
-	if !eng.Start() {
-		return
-	}
 
 	// Remote shadow: a render-only copy of the peer's board, overwritten wholesale by
 	// each snapshot and never simulated. game.New gives us a valid empty State to
 	// overwrite (its bag goes unused).
 	remote := game.New()
 
-	conn.Run(s) // start the receive goroutine now that the screen exists
+	// Start the receive goroutine before the countdown so it's live for the full
+	// session. Any packets that arrive during the 3 seconds queue harmlessly and are
+	// drained by the game loop after FIGHT!
+	conn.Run(s)
+
+	if !countdown(s) {
+		return
+	}
+	if !eng.Start() {
+		return
+	}
 
 	p2OriginX := render.TotalWidth + 2
 	draw := func() {
