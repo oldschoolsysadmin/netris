@@ -209,7 +209,15 @@ func (s *State) AddGarbage(n int) bool {
 
 // GhostRow returns the lowest row the active piece can reach — used by the
 // renderer to draw the ghost/shadow piece.
+//
+// Type == 0 means no active piece (e.g. the remote shadow before the first
+// snapshot arrives). AbsoluteMinoes returns all-zero offsets for Type 0, so
+// the minoes never leave row 0 regardless of PivotRow, causing an infinite
+// loop. Guard here at the source so every caller is safe.
 func (s *State) GhostRow() int {
+	if s.Active.Type == 0 {
+		return s.Active.PivotRow // ghost collapses to piece position; drawGhost skips it
+	}
 	candidate := s.Active
 	for {
 		next := candidate.Moved(-1, 0)

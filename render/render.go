@@ -86,6 +86,9 @@ func drawBoard(s tcell.Screen, st *game.State, originX, originY int) {
 }
 
 func drawActive(s tcell.Screen, st *game.State, originX, originY int) {
+	if st.Active.Type == 0 {
+		return // no active piece yet (e.g. remote shadow before first snapshot)
+	}
 	style := tcell.StyleDefault.Foreground(pieceColors[st.Active.Type])
 	for _, m := range st.Active.AbsoluteMinoes() {
 		if m.Row >= game.VisibleRows {
