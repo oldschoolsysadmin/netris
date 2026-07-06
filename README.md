@@ -14,10 +14,12 @@ rationale behind any design decisions before implementing in code.
 ## Usage
 
 ```
-fightris -1p                    # single player, arrow keys + space  # TODO: make this the default
+fightris                        # single player (default), arrow keys + space
+fightris -1p                    # same as above, explicit
 fightris -2p                    # two players, one terminal (WASD+E vs arrows+space)
 fightris -host [-port N]        # host a LAN match, wait for a joiner
 fightris -join <addr> [-spam N] # join a LAN match (addr like 192.168.1.5:4000; :4000 assumed if no port)
+fightris -h                     # show help and exit
 ```
 
 All runs write a verbose event log to `fightris.log` in the working directory
@@ -47,12 +49,16 @@ Working two-player local versus mode:
   each garbage row is fully filled except one random escape hole; rendered gray
 - Winner overlay + keypress-to-exit at game end
 - CW rotation only (no CCW)
+- 3-2-1-FIGHT! countdown before each match: LAN triggers automatically after
+  handshake; `-2p` triggers on first keypress (so both players can get their hands on
+  the keyboard first)
+- `-1p` is the default when no flag is given; `-h` prints usage and exits 0;
+  unknown flags exit 1
 
-## Milestone 2: Two-player LAN deathmatch
+## Milestone 2: Two-player LAN deathmatch ✓ COMPLETE
 
-**Status: first playable cut landed (`netplay/` package + `runLAN`).** Verified by
-unit tests (snapshot/effect round-trip, localhost handshake); full match needs two
-real terminals to exercise the loop.
+Verified end-to-end with two terminals on localhost; all features below are
+working and tested.
 
 Design — **authoritative-local + snapshots** (not lockstep):
 
@@ -147,8 +153,10 @@ display flip) get callbacks on `State`.
   `netplay.Incoming` — so all `game.State` mutation stays on the single loop
   goroutine, no locks. `message.go` holds the wire types + `Snapshot.ApplyTo` (rebuild
   a shadow `State` for rendering) and the `Effect`/`GarbageEffect` powerup seam.
-- `main.go` — `flag`-based mode select (`-1p`/`-2p`/`-host`/`-join`/`-port`/`-spam`);
-  `Keymap` struct + per-player keymaps; `run1P` / `run2P` / `runLAN` game loops; log
-  redirected to `fightris.log` and `recover()` in each loop dumps stack traces there.
-  In `run2P` the `routeGarbage` closure is the local seam; `runLAN` is the network
-  version (clears send a garbage Effect; the opponent board is a snapshot-fed shadow)
+- `main.go` — `flag`-based mode select (`-1p`/`-2p`/`-host`/`-join`/`-port`/`-spam`/`-h`);
+  `-1p` is the default; `Keymap` struct + per-player keymaps; `run1P` / `run2P` /
+  `runLAN` game loops; `countdown` helper (3-2-1-FIGHT!, same `AfterFunc`→`PostEvent`
+  pattern as gravity/lock timers); log redirected to `fightris.log` and `recover()` in
+  each loop dumps stack traces there. In `run2P` the `routeGarbage` closure is the
+  local seam; `runLAN` is the network version (clears send a garbage Effect; the
+  opponent board is a snapshot-fed shadow)
